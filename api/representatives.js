@@ -13,29 +13,34 @@ export default async function handler(request) {
     });
   }
 
-  const apiKey = process.env.GOOGLE_CIVIC_API_KEY;
+  const apiToken = process.env.FIVECALLS_API_TOKEN;
 
-  if (!apiKey) {
+  if (!apiToken) {
     return new Response(
-      JSON.stringify({ error: 'API key not configured. Add GOOGLE_CIVIC_API_KEY to your Vercel environment variables.' }),
+      JSON.stringify({ error: 'API token not configured. Add FIVECALLS_API_TOKEN to your Vercel environment variables.' }),
       { status: 500, headers: { 'Content-Type': 'application/json' } }
     );
   }
 
   try {
-    const url = `https://www.googleapis.com/civicinfo/v2/representatives?key=${apiKey}&address=${encodeURIComponent(address)}`;
-    const response = await fetch(url);
-    const data = await response.json();
+    // 5 Calls API: supports full address, zip, zip+4, lat/lng
+    const url = `https://api.5calls.org/v1/representatives?location=${encodeURIComponent(address)}`;
+    const response = await fetch(url, {
+      headers: {
+        'X-5Calls-Token': apiToken,
+      },
+    });
 
-    if (data.error) {
+    if (!response.ok) {
+      const errorText = await response.text();
       return new Response(
-        JSON.stringify({ error: data.error.message || 'Failed to look up representatives' }),
-        { status: data.error.code || 400, headers: { 'Content-Type': 'application/json' } }
+        JSON.stringify({ error: `Representative lookup failed: ${response.status}` }),
+        { status: response.status, headers: { 'Content-Type': 'application/json' } }
       );
     }
 
-    const officials = data.officials || [];
-    const offices = data.offices || [];
+    const data = await response.json();
+    const representatives = data.representatives || [];
 
     const reps = {
       federal: [],
@@ -43,27 +48,19 @@ export default async function handler(request) {
       local: [],
     };
 
-    offices.forEach((office) => {
-      const level = classifyLevel(office);
-      const indices = office.officialIndices || [];
+    representatives.forEach((rep) => {
+      const level = classifyRep(rep);
+      const email = extractEmail(rep);
+      const phone = extractPhone(rep);
+      const party = parseParty(rep.party);
 
-      indices.forEach((idx) => {
-        const official = officials[idx];
-        if (!official) return;
-
-        const email = (official.emails && official.emails[0]) || '';
-        const phone = (official.phones && official.phones[0]) || '';
-        const party = parseParty(official.party);
-        const photoUrl = official.photoUrl || '';
-
-        reps[level].push({
-          name: official.name,
-          title: office.name,
-          party,
-          email,
-          phone,
-          photoUrl,
-        });
+      reps[level].push({
+        name: rep.name || '',
+        title: rep.area || rep.reason || '',
+        party,
+        email,
+        phone,
+        photoUrl: rep.photoURL || '',
       });
     });
 
@@ -82,40 +79,71 @@ export default async function handler(request) {
   }
 }
 
-function classifyLevel(office) {
-  const levels = office.levels || [];
-  const name = (office.name || '').toLowerCase();
+function classifyRep(rep) {
+  const area = (rep.area || '').toLowerCase();
+  const reason = (rep.reason || '').toLowerCase();
 
-  if (levels.includes('country') || levels.includes('national')) return 'federal';
-  if (levels.includes('administrativeArea1') || levels.includes('regional')) return 'state';
+  // Federal
   if (
-    levels.includes('administrativeArea2') ||
-    levels.includes('locality') ||
-    levels.includes('subLocality1') ||
-    levels.includes('subLocality2')
-  )
-    return 'local';
-
-  if (
-    name.includes('u.s. senator') ||
-    name.includes('u.s. representative') ||
-    name.includes('president') ||
-    name.includes('vice president')
-  )
+    area.includes('united states') ||
+    area.includes('u.s.') ||
+    reason.includes('house') ||
+    reason.includes('senate') ||
+    reason.includes('congress')
+  ) {
     return 'federal';
-  if (name.includes('governor') || name.includes('state ')) return 'state';
+  }
+
+  // State
+  if (
+    area.includes('governor') ||
+    area.includes('secretary of state') ||
+    area.includes('attorney general') ||
+    reason.includes('governor') ||
+    reason.includes('secretary') ||
+    reason.includes('attorney general') ||
+    reason.includes('state')
+  ) {
+    return 'state';
+  }
+
+  // Check by field names from 5 Calls
+  const field = (rep.field || '').toLowerCase();
+  if (field === 'house' || field === 'senate') return 'federal';
+  if (field === 'governor' || field === 'secretaryofstate' || field === 'attorneygeneral') return 'state';
 
   return 'local';
+}
+
+function extractEmail(rep) {
+  // 5 Calls may include contact info in various fields
+  if (rep.email) return rep.email;
+  if (rep.contactForm) return rep.contactForm;
+  // Check offices for email
+  if (rep.offices) {
+    for (const office of rep.offices) {
+      if (office.email) return office.email;
+    }
+  }
+  return '';
+}
+
+function extractPhone(rep) {
+  if (rep.phone) return rep.phone;
+  if (rep.offices && rep.offices.length > 0) {
+    return rep.offices[0].phone || '';
+  }
+  return '';
 }
 
 function parseParty(partyStr) {
   if (!partyStr) return 'NP';
   const p = partyStr.toLowerCase();
-  if (p.includes('democrat')) return 'D';
-  if (p.includes('republican')) return 'R';
-  if (p.includes('libertarian')) return 'L';
-  if (p.includes('green')) return 'G';
-  if (p.includes('independent')) return 'I';
+  if (p.includes('democrat') || p === 'd') return 'D';
+  if (p.includes('republican') || p === 'r') return 'R';
+  if (p.includes('libertarian') || p === 'l') return 'L';
+  if (p.includes('green') || p === 'g') return 'G';
+  if (p.includes('independent') || p === 'i') return 'I';
   if (p.includes('nonpartisan') || p.includes('non-partisan')) return 'NP';
   return 'NP';
 }
