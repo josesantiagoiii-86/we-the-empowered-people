@@ -25,23 +25,7 @@ const TONES = [
   { id: "collaborative", label: "Collaborative & Solution-Oriented", icon: "🤝" },
 ];
 
-const SAMPLE_REPS = {
-  federal: [
-    { name: "Sen. Jane Smith", title: "U.S. Senator", party: "D", email: "senator_smith@senate.gov", phone: "(202) 555-0101" },
-    { name: "Sen. John Doe", title: "U.S. Senator", party: "R", email: "senator_doe@senate.gov", phone: "(202) 555-0102" },
-    { name: "Rep. Maria Garcia", title: "U.S. Representative, District 7", party: "D", email: "rep_garcia@house.gov", phone: "(202) 555-0103" },
-  ],
-  state: [
-    { name: "Gov. Robert Chen", title: "Governor", party: "D", email: "governor@state.gov", phone: "(555) 555-0201" },
-    { name: "Sen. Lisa Park", title: "State Senator, District 12", party: "D", email: "lisa.park@state.senate.gov", phone: "(555) 555-0202" },
-    { name: "Rep. David Okafor", title: "State Representative, District 24", party: "R", email: "david.okafor@state.house.gov", phone: "(555) 555-0203" },
-  ],
-  local: [
-    { name: "Mayor Angela Torres", title: "Mayor", party: "D", email: "mayor@city.gov", phone: "(555) 555-0301" },
-    { name: "Cm. Kevin Wright", title: "City Council, Ward 3", party: "NP", email: "kevin.wright@city.gov", phone: "(555) 555-0302" },
-    { name: "Cm. Priya Sharma", title: "County Commissioner", party: "D", email: "priya.sharma@county.gov", phone: "(555) 555-0303" },
-  ],
-};
+// No sample data needed - we fetch real reps from the Google Civic Information API
 
 function generateEmail(topic, tone, customTopic, userName, userEmail, userTown) {
   const actualTopic = topic === "Custom Topic" ? (customTopic || "an important community issue") : topic;
@@ -255,30 +239,46 @@ export default function App() {
   const [generating, setGenerating] = useState(false);
   const [bccCopied, setBccCopied] = useState(false);
   const [emailCopied, setEmailCopied] = useState(false);
-  const [showApiNote, setShowApiNote] = useState(false);
+  const [searchError, setSearchError] = useState("");
   const [showBcc, setShowBcc] = useState(false);
   const emailRef = useRef(null);
   const resultsRef = useRef(null);
 
-  const handleSearch = () => {
+  const handleSearch = async () => {
     if (!address.trim()) return;
     setLoading(true);
     setReps(null);
     setSelectedEmails(new Set());
     setGeneratedEmail("");
+    setSearchError("");
 
-    setTimeout(() => {
-      setReps(SAMPLE_REPS);
+    try {
+      const res = await fetch(`/api/representatives?address=${encodeURIComponent(address.trim())}`);
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to look up representatives");
+      }
+
+      const allReps = [...(data.federal || []), ...(data.state || []), ...(data.local || [])];
+
+      if (allReps.length === 0) {
+        throw new Error("No representatives found for that address. Please try a more complete U.S. street address (e.g. 123 Main St, Springfield, IL 62701).");
+      }
+
+      setReps(data);
       const allEmails = new Set(
-        [...SAMPLE_REPS.federal, ...SAMPLE_REPS.state, ...SAMPLE_REPS.local].map(r => r.email)
+        allReps.filter(r => r.email).map(r => r.email)
       );
       setSelectedEmails(allEmails);
       setLoading(false);
-      setShowApiNote(true);
       setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 100);
-    }, 1500);
+    } catch (err) {
+      setLoading(false);
+      setSearchError(err.message || "Something went wrong. Please try again.");
+    }
   };
 
   const toggleEmail = (email) => {
@@ -476,26 +476,45 @@ export default function App() {
           </div>
         )}
 
-        {/* DEMO NOTE */}
-        {showApiNote && reps && (
+        {/* ERROR MESSAGE */}
+        {searchError && (
           <div className="fade-in" style={{
-            background: "#fff8e1", border: "1px solid #ffe082", borderRadius: "10px",
+            background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "10px",
             padding: "14px 18px", marginBottom: "24px",
             display: "flex", alignItems: "flex-start", gap: "10px",
           }}>
             <span style={{ fontSize: "18px", flexShrink: 0, marginTop: "1px" }}>⚠️</span>
             <div>
-              <p style={{ margin: 0, fontSize: "13px", color: "#6d4c00", lineHeight: 1.5 }}>
-                <strong>Demo mode:</strong> These are sample representatives. In production, this app connects to the Google Civic Information API to return your actual elected officials based on your address.
+              <p style={{ margin: 0, fontSize: "13px", color: "#991b1b", lineHeight: 1.5 }}>
+                {searchError}
               </p>
-              <button onClick={() => setShowApiNote(false)} style={{
+              <button onClick={() => setSearchError("")} style={{
                 background: "none", border: "none", cursor: "pointer",
-                fontSize: "12px", color: "#8d6e00", fontWeight: 600,
+                fontSize: "12px", color: "#b91c1c", fontWeight: 600,
                 padding: "4px 0", marginTop: "4px", fontFamily: "'DM Sans', sans-serif",
               }}>Dismiss</button>
             </div>
           </div>
         )}
+
+        {/* NOTE: reps without emails */}
+        {reps && (() => {
+          const allReps = [...(reps.federal || []), ...(reps.state || []), ...(reps.local || [])];
+          const noEmail = allReps.filter(r => !r.email);
+          if (noEmail.length === 0) return null;
+          return (
+            <div className="fade-in" style={{
+              background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "10px",
+              padding: "14px 18px", marginBottom: "24px",
+              display: "flex", alignItems: "flex-start", gap: "10px",
+            }}>
+              <span style={{ fontSize: "18px", flexShrink: 0, marginTop: "1px" }}>📋</span>
+              <p style={{ margin: 0, fontSize: "13px", color: "#92400e", lineHeight: 1.5 }}>
+                <strong>Heads up:</strong> {noEmail.length} representative{noEmail.length > 1 ? "s don't" : " doesn't"} have a public email on file ({noEmail.map(r => r.name).join(", ")}). You can still find their contact info on their official websites.
+              </p>
+            </div>
+          );
+        })()}
 
         {/* STEP 2 */}
         {reps && (
@@ -867,7 +886,7 @@ export default function App() {
         textAlign: "center", fontFamily: "'DM Sans', sans-serif",
       }}>
         <p style={{ margin: "0 0 6px", fontSize: "13px", color: "#71767a" }}>
-          A civic engagement tool. For production use, connect the Google Civic Information API for real representative data.
+          A civic engagement tool. Find your reps, raise your voice.
         </p>
         <p style={{ margin: 0, fontSize: "14px", color: "#1b1b1b", fontWeight: 600 }}>
           Made by Leo & Jose
