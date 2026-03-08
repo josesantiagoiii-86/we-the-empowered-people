@@ -1,19 +1,25 @@
-export default async function handler(req, res) {
-  // Only allow GET requests
-  if (req.method !== 'GET') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
+export const config = {
+  runtime: 'edge',
+};
 
-  const { address } = req.query;
+export default async function handler(request) {
+  const { searchParams } = new URL(request.url);
+  const address = searchParams.get('address');
 
   if (!address) {
-    return res.status(400).json({ error: 'Address parameter is required' });
+    return new Response(JSON.stringify({ error: 'Address parameter is required' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 
   const apiKey = process.env.GOOGLE_CIVIC_API_KEY;
 
   if (!apiKey) {
-    return res.status(500).json({ error: 'API key not configured. Add GOOGLE_CIVIC_API_KEY to your Vercel environment variables.' });
+    return new Response(
+      JSON.stringify({ error: 'API key not configured. Add GOOGLE_CIVIC_API_KEY to your Vercel environment variables.' }),
+      { status: 500, headers: { 'Content-Type': 'application/json' } }
+    );
   }
 
   try {
@@ -22,12 +28,12 @@ export default async function handler(req, res) {
     const data = await response.json();
 
     if (data.error) {
-      return res.status(data.error.code || 400).json({
-        error: data.error.message || 'Failed to look up representatives',
-      });
+      return new Response(
+        JSON.stringify({ error: data.error.message || 'Failed to look up representatives' }),
+        { status: data.error.code || 400, headers: { 'Content-Type': 'application/json' } }
+      );
     }
 
-    // Transform the Google API response into our app's format
     const officials = data.officials || [];
     const offices = data.offices || [];
 
@@ -61,20 +67,23 @@ export default async function handler(req, res) {
       });
     });
 
-    // Set CORS headers
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 's-maxage=3600, stale-while-revalidate');
-
-    return res.status(200).json(reps);
+    return new Response(JSON.stringify(reps), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 's-maxage=3600, stale-while-revalidate',
+      },
+    });
   } catch (err) {
-    console.error('Civic API error:', err);
-    return res.status(500).json({ error: 'Failed to fetch representatives' });
+    return new Response(
+      JSON.stringify({ error: 'Failed to fetch representatives. Please try again.' }),
+      { status: 500, headers: { 'Content-Type': 'application/json' } }
+    );
   }
 }
 
 function classifyLevel(office) {
   const levels = office.levels || [];
-  const roles = office.roles || [];
   const name = (office.name || '').toLowerCase();
 
   if (levels.includes('country') || levels.includes('national')) return 'federal';
@@ -87,7 +96,6 @@ function classifyLevel(office) {
   )
     return 'local';
 
-  // Fallback: guess from office name
   if (
     name.includes('u.s. senator') ||
     name.includes('u.s. representative') ||
